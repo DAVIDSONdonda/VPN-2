@@ -1,13 +1,12 @@
 const {
   withAndroidManifest,
   withDangerousMod,
-} = require('@expo/config-plugins');
+} = require('expo/config-plugins');
 const fs = require('fs');
 const path = require('path');
 
 const VPN_SERVICE_KT = `package com.proxymanager.vpn
 
-import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -18,13 +17,6 @@ import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import com.facebook.react.bridge.ActivityEventListener
-import com.facebook.react.bridge.Arguments
-import com.facebook.react.bridge.Promise
-import com.facebook.react.bridge.ReactApplicationContext
-import com.facebook.react.bridge.ReactContextBaseJavaModule
-import com.facebook.react.bridge.ReactMethod
-import com.facebook.react.bridge.ReadableMap
 
 class LocalProxyVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
@@ -406,6 +398,30 @@ function ensureVpnServiceInManifest(manifest) {
   }
 }
 
+function injectLocalProxyVpnPackage(content) {
+  if (!content || content.includes('LocalProxyVpnPackage()')) {
+    return content;
+  }
+
+  if (content.includes('PackageList(this).packages.apply')) {
+    return content.replace(
+      /PackageList\(this\)\.packages\.apply\s*\{/,
+      'PackageList(this).packages.apply {
+              add(LocalProxyVpnPackage())'
+    );
+  }
+
+  if (/val\s+packages\s*=\s*PackageList\(this\)\.packages/.test(content)) {
+    return content.replace(
+      /(val\s+packages\s*=\s*PackageList\(this\)\.packages(?:\.apply\s*\{\s*\})?)/,
+      '$1
+            packages.add(LocalProxyVpnPackage())'
+    );
+  }
+
+  return content;
+}
+
 function withLocalProxyVpn(config) {
   config = withAndroidManifest(config, (mod) => {
     ensureQueriesInManifest(mod.modResults);
@@ -433,35 +449,12 @@ function withLocalProxyVpn(config) {
       fs.writeFileSync(path.join(pkgDir, 'LocalProxyVpnModule.kt'), VPN_MODULE_KT, 'utf8');
       fs.writeFileSync(path.join(pkgDir, 'LocalProxyVpnPackage.kt'), VPN_PACKAGE_KT, 'utf8');
 
-      const mainAppPath = path.join(
-        projectRoot,
-        'android',
-        'app',
-        'src',
-        'main',
-        'java',
-        'com',
-        'proxymanager',
-        'vpn',
-        'MainApplication.kt'
-      );
+      const mainAppPath = path.join(pkgDir, 'MainApplication.kt');
       if (fs.existsSync(mainAppPath)) {
-        let content = fs.readFileSync(mainAppPath, 'utf8');
-        if (!content.includes('LocalProxyVpnPackage()')) {
-          if (content.includes('PackageList(this).packages.apply')) {
-            content = content.replace(
-              'PackageList(this).packages.apply {',
-              'PackageList(this).packages.apply {
-              add(LocalProxyVpnPackage())'
-            );
-          } else if (content.includes('packages.add(new ReactPackage())') || content.includes('val packages = PackageList(this).packages')) {
-            content = content.replace(
-              'val packages = PackageList(this).packages',
-              'val packages = PackageList(this).packages
-            packages.add(LocalProxyVpnPackage())'
-            );
-          }
-          fs.writeFileSync(mainAppPath, content, 'utf8');
+        const current = fs.readFileSync(mainAppPath, 'utf8');
+        const updated = injectLocalProxyVpnPackage(current);
+        if (updated !== current) {
+          fs.writeFileSync(mainAppPath, updated, 'utf8');
         }
       }
       return mod;
